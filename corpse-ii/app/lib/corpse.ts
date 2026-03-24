@@ -108,12 +108,17 @@ export function calculateReplacementLevel(
     Logger.info(`Calculating replacement level for ${isBatters ? 'batters' : 'pitchers'}`);
     Logger.info(`Start position: ${startPosition}, Players to average: ${playersToAverage}`);
 
+    console.log(playerValues);
+
     // Sort players by zTOTAL in descending order (highest values first)
     const sortedPlayers = [...playerValues].sort((a, b) => {
-        const aZTotal = (a.zTOTAL as number) || 0;
-        const bZTotal = (b.zTOTAL as number) || 0;
+        const aZTotal = a.ztotal as number;
+        const bZTotal = b.ztotal as number;
         return bZTotal - aZTotal;
     });
+
+
+    console.log(sortedPlayers);
 
     Logger.info(`Total players available: ${sortedPlayers.length}`);
 
@@ -140,7 +145,8 @@ export function calculateReplacementLevel(
     const replacementLevelValues: number[] = [];
     for (let i = startIndex; i < endIndex; i++) {
         const player = sortedPlayers[i];
-        const zTotal = (player.zTOTAL as number) || 0;
+        console.log(player);
+        const zTotal = player.ztotal as number;
         replacementLevelValues.push(zTotal);
 
         Logger.info(`Position ${i + 1}: ${player.name || 'Unknown'} - zTOTAL: ${zTotal}`);

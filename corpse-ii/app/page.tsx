@@ -1,13 +1,19 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import { useFantasyData } from './context/FantasyDataContext';
 import LoadingIndicator from './components/LoadingIndicator';
 import { calculateMean, calculateStdDev } from './lib/stats';
 import { getColor } from './lib/helpers';
+import { calculateReplacementLevel } from './lib/corpse';
+import { getAllBatters, getAllPitchers } from './lib/api';
+import { BatterRecord, PitcherRecord } from './lib/types';
 
 const PER_PLAYER_ENABLED = false;
+const BATTER_REPLACEMENTS_START = 185;
+const PITCHER_REPLACEMENTS_START = 195;
+const ACTIVE_ROSTER_SIZE = 30;
 
 export default function Home() {
     const {
@@ -20,8 +26,34 @@ export default function Home() {
     // State for chart view toggle
     const [view, setView] = useState('both');
 
+    const [allBatters, setAllBatters] = useState<BatterRecord[]>();
+    const [allPitchers, setAllPitchers] = useState<PitcherRecord[]>();
+
+    useEffect(() => {
+        async function fetchAllBatters() {
+            const result = await getAllBatters();
+            console.log('done');
+            console.log(result);
+            setAllBatters(result);
+        }
+        fetchAllBatters();
+    }, []);
+
+    useEffect(() => {
+        async function fetchAllPitchers() {
+            const result = await getAllPitchers();
+            setAllPitchers(result);
+        }
+        fetchAllPitchers();
+    }, []);
+
     if (!isLoadingComplete)
         return <LoadingIndicator />;
+
+    // TODO fix, needs to use getCompleteBatterValues(), not the one from context
+
+    // console.log(allBatters?.length);
+    // console.log(allPitchers?.length);
 
     const batterTeamSums = Object.entries(teamsAndPlayers).reduce((batterAcc, [team, players]) => {
         batterAcc[team] = 0;
@@ -75,7 +107,7 @@ export default function Home() {
         Object.entries(pitcherZzs).map(([team, z]) => [team, ((z - 0) / 3 + 1) * 100])
     );
 
-    // Calculate player counts per team
+    // Calculate player counts per team (counting players that have values)
     const batterCounts = Object.entries(teamsAndPlayers).reduce((acc, [team, players]) => {
         let count = 0;
         for (const playerName of players) {
@@ -100,6 +132,77 @@ export default function Home() {
         return acc;
     }, {} as Record<string, number>);
 
+    // Calculate replacement level values for missing players
+    const batterReplacementLevel = allBatters ? calculateReplacementLevel(allBatters, true, BATTER_REPLACEMENTS_START) : 0;
+    console.log(`batter replacement level: ${batterReplacementLevel}`);
+    const pitcherReplacementLevel = 0; // calculateReplacementLevel(pitchersValues, false, PITCHER_REPLACEMENTS_START);
+    console.log(`pitcher replacement level: ${pitcherReplacementLevel}`);
+
+    // Calculate team sums with replacement values
+    const batterTeamSumsWithReplacement = Object.entries(teamsAndPlayers).reduce((batterAcc, [team, players]) => {
+        // Base sum without replacement players
+        let baseSum = 0;
+        for (const playerName of players) {
+            const batter = battersValues!.find(b => b.nameascii === playerName && b.team === team);
+            if (batter) {
+                const ztotal = batter.ztotal > 0 ? batter.ztotal : 0;
+                baseSum += ztotal;
+            }
+        }
+
+        // Number of missing batters to fill with replacement level
+        const missingBatters = ACTIVE_ROSTER_SIZE - batterCounts[team];
+
+        // Add replacement value for missing batters
+        batterAcc[team] = baseSum + (missingBatters * batterReplacementLevel);
+        return batterAcc;
+    }, {} as Record<string, number>);
+
+    const pitcherTeamSumsWithReplacement = Object.entries(teamsAndPlayers).reduce((pitcherAcc, [team, players]) => {
+        // Base sum without replacement players
+        let baseSum = 0;
+        for (const playerName of players) {
+            const pitcher = pitchersValues!.find(p => p.nameascii === playerName && p.team === team);
+            if (pitcher) {
+                const ztotal = pitcher.ztotal > 0 ? pitcher.ztotal : 0;
+                baseSum += ztotal;
+            }
+        }
+
+        // Number of missing pitchers to fill with replacement level
+        const missingPitchers = ACTIVE_ROSTER_SIZE - pitcherCounts[team];
+
+        // Add replacement value for missing pitchers
+        pitcherAcc[team] = baseSum + (missingPitchers * pitcherReplacementLevel);
+        return pitcherAcc;
+    }, {} as Record<string, number>);
+
+    // Calculate z-scores for teams with replacement values
+    const batterValuesAvgWithReplacement = calculateMean(Object.values(batterTeamSumsWithReplacement));
+    const batterValuesStdDevWithReplacement = calculateStdDev(Object.values(batterTeamSumsWithReplacement), batterValuesAvgWithReplacement);
+    const batterZzsWithReplacement = Object.fromEntries(
+        Object.entries(batterTeamSumsWithReplacement).map(([team, zTotalSum]) =>
+            [team, ((zTotalSum - batterValuesAvgWithReplacement) / batterValuesStdDevWithReplacement)]
+        )
+    );
+
+    const pitcherValuesAvgWithReplacement = calculateMean(Object.values(pitcherTeamSumsWithReplacement));
+    const pitcherValuesStdDevWithReplacement = calculateStdDev(Object.values(pitcherTeamSumsWithReplacement), pitcherValuesAvgWithReplacement);
+    const pitcherZzsWithReplacement = Object.fromEntries(
+        Object.entries(pitcherTeamSumsWithReplacement).map(([team, zTotalSum]) =>
+            [team, ((zTotalSum - pitcherValuesAvgWithReplacement) / pitcherValuesStdDevWithReplacement)]
+        )
+    );
+
+    // Calculate Offense+ and Pitching+ with replacement values
+    const offPlusWithReplacement = Object.fromEntries(
+        Object.entries(batterZzsWithReplacement).map(([team, z]) => [team, ((z - 0) / 3 + 1) * 100])
+    );
+
+    const pitchPlusWithReplacement = Object.fromEntries(
+        Object.entries(pitcherZzsWithReplacement).map(([team, z]) => [team, ((z - 0) / 3 + 1) * 100])
+    );
+
     // Calculate per-player values
     const offPlusPerBatter = Object.fromEntries(
         Object.entries(offPlus).map(([team, value]) => [team, value / (batterCounts[team] || 1)])
@@ -122,6 +225,8 @@ export default function Home() {
         name: team,
         battersValue: offPlus[team] || 0,
         pitchersValue: pitchPlus[team] || 0,
+        battersValueWithReplacement: offPlusWithReplacement[team] || 0,
+        pitchersValueWithReplacement: pitchPlusWithReplacement[team] || 0,
         battersPerPlayerValue: offPlusPerBatter[team] || 0,
         pitchersPerPlayerValue: pitchPlusPerPitcher[team] || 0
     }));
@@ -134,7 +239,7 @@ export default function Home() {
                 <div className="mb-8 bg-white rounded-lg shadow-lg p-6">
                     <h2 className="text-2xl font-bold text-gray-800 mb-6">Team Values Comparison</h2>
 
-                    <div className="flex gap-3 mb-6">
+                    <div className="flex gap-3 mb-6 flex-wrap">
                         <button
                             onClick={() => setView('both')}
                             className={`px-4 py-2 rounded-lg font-medium transition-colors ${
@@ -144,6 +249,16 @@ export default function Home() {
                             }`}
                         >
                             Both
+                        </button>
+                        <button
+                            onClick={() => setView('withReplacement')}
+                            className={`px-4 py-2 rounded-lg font-medium transition-colors ${
+                                view === 'withReplacement'
+                                    ? 'bg-blue-600 text-white'
+                                    : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                            }`}
+                        >
+                            With replacement level
                         </button>
                         <button
                             onClick={() => setView('batters')}
@@ -156,6 +271,16 @@ export default function Home() {
                             Offense+ Only
                         </button>
                         <button
+                            onClick={() => setView('offenseWithR')}
+                            className={`px-4 py-2 rounded-lg font-medium transition-colors ${
+                                view === 'offenseWithR'
+                                    ? 'bg-blue-600 text-white'
+                                    : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                            }`}
+                        >
+                            Offense+ with R
+                        </button>
+                        <button
                             onClick={() => setView('pitchers')}
                             className={`px-4 py-2 rounded-lg font-medium transition-colors ${
                                 view === 'pitchers'
@@ -164,6 +289,16 @@ export default function Home() {
                             }`}
                         >
                             Pitching+ Only
+                        </button>
+                        <button
+                            onClick={() => setView('pitchingWithR')}
+                            className={`px-4 py-2 rounded-lg font-medium transition-colors ${
+                                view === 'pitchingWithR'
+                                    ? 'bg-blue-600 text-white'
+                                    : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
+                            }`}
+                        >
+                            Pitching+ with R
                         </button>
                         {PER_PLAYER_ENABLED ? (
                             <>
@@ -201,6 +336,18 @@ export default function Home() {
                                 <Legend verticalAlign="top" />
                                 {(view === 'both' || view === 'batters') && (
                                     <Bar dataKey="battersValue" fill="#3b82f6" name="Offense+" stackId={view === 'both' ? 'stack' : undefined} />
+                                )}
+                                {(view === 'withReplacement') && (
+                                    <Bar dataKey="battersValueWithReplacement" fill="#3b82f6" name="Offense+ with Replacement" stackId="stack" />
+                                )}
+                                {(view === 'withReplacement') && (
+                                    <Bar dataKey="pitchersValueWithReplacement" fill="#bd2929" name="Pitching+ with Replacement" stackId="stack" />
+                                )}
+                                {(view === 'offenseWithR') && (
+                                    <Bar dataKey="battersValueWithReplacement" fill="#3b82f6" name="Offense+ with Replacement" />
+                                )}
+                                {(view === 'pitchingWithR') && (
+                                    <Bar dataKey="pitchersValueWithReplacement" fill="#bd2929" name="Pitching+ with Replacement" />
                                 )}
                                 {(view === 'both' || view === 'pitchers') && (
                                     <Bar dataKey="pitchersValue" fill="#bd2929" name="Pitching+" stackId={view === 'both' ? 'stack' : undefined} />
